@@ -8,6 +8,8 @@ class PodcastContentIterator extends Media.ContentIterator {
 
     hidden var _episodes;
     hidden var _index = 0;
+    hidden var _tagTitle;        // title tag of the last episode read, for the log
+    hidden var _shownTitle;      // title given to the player for it
 
     // startRef: episode to start with, or null for the one played last.
     function initialize(startRef) {
@@ -63,7 +65,12 @@ class PodcastContentIterator extends Media.ContentIterator {
     }
 
     function get() {
-        return contentAt(_index);
+        var content = contentAt(_index);
+        if (content != null) {
+            Log.line("iter", "get " + _episodes[_index]["ref"] + " tag title=" + _tagTitle
+                + ", showing " + _shownTitle);
+        }
+        return content;
     }
 
     function next() {
@@ -101,6 +108,30 @@ class PodcastContentIterator extends Media.ContentIterator {
             return null;
         }
         // Read position fresh: it may have changed since the iterator was built.
-        return new Media.ActiveContent(ref, cached.getMetadata(), EpisodeStore.getPosition(ep["uuid"]));
+        return new Media.ActiveContent(ref, metadataFor(ep, cached), EpisodeStore.getPosition(ep["uuid"]));
+    }
+
+    // Tags read from the file, with the title (and podcast name) from Pocket
+    // Casts filled in where they are missing. The tags can come back empty,
+    // e.g. when the app is reopened while the episode is playing and the
+    // player goes straight to it; the player then showed no title.
+    hidden function metadataFor(ep, cached) {
+        var md = cached.getMetadata();
+        _tagTitle = md == null ? null : md.title;
+        if (md == null) {
+            md = new Media.ContentMetadata();
+        }
+        if (isEmpty(md.title) && ep["title"] != null) {
+            md.title = ep["title"];
+        }
+        if (isEmpty(md.artist) && ep["podcastTitle"] != null) {
+            md.artist = ep["podcastTitle"];
+        }
+        _shownTitle = md.title;
+        return md;
+    }
+
+    hidden function isEmpty(s) {
+        return s == null || (s instanceof String && s.length() == 0);
     }
 }

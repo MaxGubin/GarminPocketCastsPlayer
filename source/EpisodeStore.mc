@@ -7,6 +7,7 @@ import Toybox.Lang;
 //     "uuid"    episode uuid (Pocket Casts)
 //     "podcast" podcast uuid
 //     "title"   episode title
+//     "podcastTitle" podcast name (from /user/episode; may be missing)
 //     "url"     audio URL
 //     "ref"     media cache ContentRef id once downloaded, else null
 //     "pos"     resume position in seconds

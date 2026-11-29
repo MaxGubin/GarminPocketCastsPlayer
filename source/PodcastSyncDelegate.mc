@@ -265,6 +265,7 @@ class SyncJob {
             // Pending local progress was pushed first, so the server is current.
             if (detail["playedUpTo"] != null) { ep["pos"] = detail["playedUpTo"].toNumber(); }
             ep["type"] = detail["fileType"];
+            ep["podcastTitle"] = detail["podcastTitle"];
         }
         _targets.add(ep);
         fetchDetailNext();
