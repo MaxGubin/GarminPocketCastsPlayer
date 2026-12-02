@@ -33,7 +33,12 @@ Other details in `source/PodcastSyncDelegate.mc`:
   doesn't fall back to the original file.
 
 Pocket Casts API used (unofficial, see `source/PocketCastsApi.mc`):
-`/user/login`, `/up_next/list`, `/sync/update_episode`.
+`/user/login`, `/up_next/list`, `/user/episode`, `/sync/update_episode`.
+
+With the speed server configured, Up Next is read through it in parts
+(`server/README.md`), since a long queue is too large for the watch (error
+-402). The watch then sends its Pocket Casts access token to that server. If
+the server fails, the watch asks Pocket Casts directly.
 
 ## Setup
 1. Install the Connect IQ SDK Manager (https://developer.garmin.com/connect-iq/sdk/),

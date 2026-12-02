@@ -12,6 +12,14 @@ in the background (same speed and bitrate) while the watch downloads this one,
 so the next request is answered from the cache. Background work needs CPU
 outside requests: deploy with --no-cpu-throttling.
 
+    GET /up_next?offset=0&limit=25
+    Header: X-Api-Key: <API_KEY>
+    Header: X-Pocket-Casts-Token: <Pocket Casts access token>
+
+Returns part of the Pocket Casts Up Next queue, which as a whole can be too
+large for the watch (error -402). The token is only passed on to Pocket Casts;
+it is never logged or stored.
+
 With CACHE_BUCKET set (recommended on Cloud Run), the result is stored in
 Cloud Storage and the response is a 302 redirect to a short-lived signed URL.
 That avoids Cloud Run's 32 MiB response limit, gives the watch a
@@ -43,6 +51,7 @@ import time
 from datetime import timedelta
 from urllib.parse import urlparse
 
+import requests
 from flask import Flask, abort, jsonify, redirect, request, send_file
 
 API_KEY = os.environ.get("API_KEY", "")
@@ -54,6 +63,9 @@ MIN_SPEED, MAX_SPEED = 0.5, 3.0
 MIN_KBPS, MAX_KBPS, DEFAULT_KBPS = 32, 128, 64
 FFMPEG_TIMEOUT_S = 840          # keep under the Cloud Run request timeout (900 s)
 SIGNED_URL_TTL = timedelta(hours=1)
+UP_NEXT_URL = "https://api.pocketcasts.com/up_next/list"
+UP_NEXT_TIMEOUT_S = 20          # the watch gives up after about 45 s
+MAX_UP_NEXT, DEFAULT_UP_NEXT = 50, 25
 USER_AGENT = "PodcastSpeed/1.0"  # some podcast hosts reject ffmpeg's default UA
 
 app = Flask(__name__)
@@ -95,12 +107,12 @@ def signed_url(blob):
     )
 
 
-def check_key():
+def check_key(failure_status=401):
     if not API_KEY:
         abort(500, "API_KEY is not configured")
     given = request.headers.get("X-Api-Key") or request.args.get("key", "")
     if not hmac.compare_digest(given.encode(), API_KEY.encode()):
-        abort(401)
+        abort(failure_status)
 
 
 def parse_args():
@@ -238,6 +250,59 @@ def audio():
     if CACHE_BUCKET:
         return redirect(signed_url(bucket().blob(name)), code=302)
     return send_file(local_path(name), mimetype="audio/mpeg", download_name="episode.mp3")
+
+
+@app.get("/up_next")
+def up_next():
+    # 401 is kept for a rejected Pocket Casts token, so the watch knows when to
+    # log in again; a wrong API key is 403.
+    check_key(403)
+    token = request.headers.get("X-Pocket-Casts-Token", "")
+    if not token:
+        abort(400, "X-Pocket-Casts-Token is missing")
+    try:
+        offset = int(request.args.get("offset", 0))
+        limit = int(request.args.get("limit", DEFAULT_UP_NEXT))
+    except ValueError:
+        abort(400, "offset and limit must be integers")
+    if offset < 0 or limit < 1:
+        abort(400, "offset must be >= 0 and limit >= 1")
+    limit = min(limit, MAX_UP_NEXT)
+
+    try:
+        # No redirects: the token must not go to any other host.
+        r = requests.post(UP_NEXT_URL, json={}, headers={"Authorization": "Bearer " + token},
+                          timeout=UP_NEXT_TIMEOUT_S, allow_redirects=False)
+    except (requests.RequestException, UnicodeError, ValueError) as e:
+        log.warning("up_next: request failed: %s", type(e).__name__)
+        abort(502, "could not reach Pocket Casts")
+    if r.status_code == 401:
+        abort(401)
+    if r.status_code != 200:
+        log.warning("up_next: Pocket Casts returned %d", r.status_code)
+        abort(502, "Pocket Casts returned an error")
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    data = data if isinstance(data, dict) else {"order": None}
+    order, episodes = data.get("order", []), data.get("episodes", {})
+    # An unknown format must not look like an empty queue: the watch would
+    # delete its episodes.
+    if not isinstance(order, list) or not isinstance(episodes, dict) or (episodes and not order) \
+            or not ("order" in data or "serverModified" in data):
+        log.warning("up_next: unexpected response format")
+        abort(502, "unexpected response from Pocket Casts")
+
+    page = order[offset:offset + limit]
+    response = jsonify(
+        total=len(order),
+        order=page,
+        episodes={u: {k: episodes[u].get(k) for k in ("title", "url", "podcast")}
+                  for u in page if u in episodes},
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 if __name__ == "__main__":

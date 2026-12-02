@@ -6,8 +6,11 @@ the playback rate itself. The watch downloads
 service converts it with ffmpeg (`atempo`, pitch preserved, mono MP3) and
 redirects the watch to the converted file in Cloud Storage.
 
-Your Pocket Casts login never reaches this service; it only sees public
-episode audio URLs.
+It also returns the Up Next queue in parts (`/up_next`), because the whole
+queue can be too large for the watch. For that the watch sends its Pocket
+Casts access token, which the service passes on to Pocket Casts and doesn't
+log or store. Your email and password never reach the service. Only point the
+watch at a server you trust with that token.
 
 ## Create a Google Cloud project
 
@@ -162,6 +165,21 @@ one. The service converts it in the background while the watch downloads the
 current file, so the next request is answered from the cache. That halves the
 sync time, roughly: without it the watch waits for ffmpeg (about 30 s for an
 hour-long episode) before every download.
+
+`GET /up_next`
+
+| Parameter | | |
+|---|---|---|
+| `offset` | default 0 | First episode to return |
+| `limit` | default 25 | Number of episodes, at most 50 |
+
+Headers: `X-Api-Key`, and `X-Pocket-Casts-Token` with the Pocket Casts access
+token (not `Authorization`, which Cloud Run may handle itself).
+
+Responses: `200` with `{"total", "order": [uuid], "episodes": {uuid: {"title",
+"url", "podcast"}}}`; `400` bad parameters; `401` Pocket Casts rejected the
+token; `403` wrong API key; `502` Pocket Casts failed or sent something
+unexpected.
 
 ## Cost
 

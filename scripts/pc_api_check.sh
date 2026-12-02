@@ -14,9 +14,11 @@ echo "ok (response keys: $(jq -c 'keys' <<<"$LOGIN"))"
 
 echo "== up_next/list"
 UPNEXT=$(curl -sS -X POST "$API/up_next/list" -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
-  --data '{"version":2,"model":"webplayer","serverModified":0,"showPlayStatus":true}')
+  --data '{}')
 echo "response bytes: ${#UPNEXT}"
 echo "top-level keys: $(jq -c 'keys' <<<"$UPNEXT")"
+# {order: [uuid], episodes: {uuid: {...}}} -> episodes as an array in queue order
+UPNEXT=$(jq -c '. as $r | .episodes = [(.order // [])[] as $u | $r.episodes[$u] | select(. != null) | . + {uuid: $u}]' <<<"$UPNEXT")
 echo "episode fields: $(jq -c '.episodes[0] | keys' <<<"$UPNEXT")"
 jq -r '.episodes[:5][] | "\(.uuid)  \(.title)"' <<<"$UPNEXT"
 

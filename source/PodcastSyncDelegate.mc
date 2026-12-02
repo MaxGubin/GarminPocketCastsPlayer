@@ -63,6 +63,9 @@ class PodcastSyncDelegate extends Media.SyncDelegate {
 //   -> delete episodes no longer queued -> download new ones -> done
 class SyncJob {
 
+    // Up Next episodes per request to the speed server (about 10 KB).
+    const UP_NEXT_PAGE = 25;
+
     hidden var _api;
     hidden var _cancelled = false;
     hidden var _reloggedIn = false;
@@ -71,8 +74,12 @@ class SyncJob {
     hidden var _pendingKeys;
     hidden var _pendingIdx = 0;
 
-    hidden var _remote;          // Up Next episodes from server
+    hidden var _remote;          // Up Next episode uuids from server, in order
+    hidden var _remoteEps;       // uuid -> {"title", "url", "podcast"}
     hidden var _remoteIdx = 0;
+    hidden var _remoteTotal = 0; // episodes in the whole queue
+    hidden var _offset = 0;      // position of _remote in the whole queue
+    hidden var _upNextViaService = false;
     hidden var _old;             // episodes stored before this sync
     hidden var _max = 5;
 
@@ -155,6 +162,7 @@ class SyncJob {
     // ---- push playback progress ----------------------------------------
 
     function pushProgress() as Void {
+        _upNextViaService = _api.hasUpNextService();
         _pendingKeys = EpisodeStore.getPending().keys();
         _pendingIdx = 0;
         pushNext();
@@ -190,25 +198,64 @@ class SyncJob {
 
     // ---- Up Next -------------------------------------------------------
 
+    // Through the speed server, page by page, when it is configured: the
+    // whole queue can be too large for the watch. Otherwise all at once.
     function fetchUpNext() as Void {
         if (_cancelled) { return; }
-        progress(5);
-        _api.upNext(method(:onUpNext));
+        if (_offset == 0) { progress(5); }
+        if (_upNextViaService) {
+            _api.upNextPage(_offset, UP_NEXT_PAGE, method(:onUpNext));
+        } else {
+            _api.upNext(method(:onUpNext));
+        }
     }
 
     function onUpNext(code as Number, data) as Void {
         if (_cancelled) { return; }
-        log("up_next -> " + code);
+        log("up_next " + (_upNextViaService ? "via service offset=" + _offset : "direct") + " -> " + code);
+        if (code == Communications.REQUEST_CANCELLED) {
+            fail("Sync was interrupted. Try again");
+            return;
+        }
         if (handleUnauthorized(code, method(:fetchUpNext))) { return; }
+        if (_upNextViaService && code != 200) {
+            // E.g. server not updated yet or wrong API key. Start over with
+            // the whole queue from Pocket Casts.
+            log("up_next: service failed (" + code + "), asking Pocket Casts");
+            _upNextViaService = false;
+            _offset = 0;
+            fetchUpNext();
+            return;
+        }
         if (code != 200 || !(data instanceof Dictionary)) {
-            // -402 = response too large for watch memory
+            if (code == Communications.NETWORK_RESPONSE_TOO_LARGE
+                || code == Communications.NETWORK_RESPONSE_OUT_OF_MEMORY) {
+                fail("Up Next is too long for the watch. Remove some episodes from it in Pocket Casts (error " + code + ")");
+                return;
+            }
             fail(code < 0
                 ? "Can't reach Pocket Casts. Check the watch's Wi-Fi connection (error " + code + ")"
                 : "Couldn't load Up Next (HTTP " + code + ")");
             return;
         }
-        _remote = data["episodes"];
+        _remote = data["order"];
         if (_remote == null) { _remote = []; }
+        _remoteEps = data["episodes"];
+        if (_remoteEps == null) { _remoteEps = {}; }
+        if (!(_remote instanceof Array) || !(_remoteEps instanceof Dictionary)
+            || (_remote.size() == 0 && _remoteEps.size() > 0)
+            || (_upNextViaService && !(data["total"] instanceof Number))) {
+            // Don't treat an unknown format as an empty queue: that would
+            // delete every episode from the watch.
+            fail("Unexpected Up Next response from Pocket Casts");
+            return;
+        }
+        _remoteTotal = _upNextViaService ? data["total"] : _remote.size();
+        if (_offset > 0) {   // next page
+            _remoteIdx = 0;
+            fetchDetailNext();
+            return;
+        }
         _max = Application.Properties.getValue("episodeCount");
         if (_max == null || _max < 1) { _max = 5; }
         _speed = Application.Properties.getValue("playSpeed");
@@ -225,19 +272,33 @@ class SyncJob {
     // ~1 KB each) until we have enough unplayed episodes.
     function fetchDetailNext() as Void {
         if (_cancelled) { return; }
+        if (_targets.size() < _max && _remoteIdx >= _remote.size()
+            && _remote.size() > 0 && _offset + _remote.size() < _remoteTotal) {
+            _offset += _remote.size();
+            fetchUpNext();
+            return;
+        }
         if (_targets.size() >= _max || _remoteIdx >= _remote.size()) {
             reconcile();
             return;
         }
         progress(5 + (5 * _targets.size()) / _max);
-        var e = _remote[_remoteIdx];
-        _api.episode(e["uuid"], e["podcast"], method(:onDetail));
+        var uuid = _remote[_remoteIdx];
+        var e = _remoteEps[uuid];
+        // Already listed: the queue moved between two pages.
+        if (e == null || EpisodeStore.findByUuid(_targets, uuid) != null) {
+            _remoteIdx++;
+            fetchDetailNext();
+            return;
+        }
+        _api.episode(uuid, e["podcast"], method(:onDetail));
     }
 
     function onDetail(code as Number, data) as Void {
         if (_cancelled) { return; }
         if (handleUnauthorized(code, method(:fetchDetailNext))) { return; }
-        var e = _remote[_remoteIdx];
+        var uuid = _remote[_remoteIdx];
+        var e = _remoteEps[uuid];
         _remoteIdx++;
         log("episode " + e["title"] + " -> " + code
             + (data instanceof Dictionary ? " status=" + data["playingStatus"] + " pos=" + data["playedUpTo"] : ""));
@@ -248,10 +309,10 @@ class SyncJob {
             return;
         }
 
-        var ep = EpisodeStore.findByUuid(_old, e["uuid"]);
+        var ep = EpisodeStore.findByUuid(_old, uuid);
         if (ep == null) {
             ep = {
-                "uuid" => e["uuid"],
+                "uuid" => uuid,
                 "podcast" => e["podcast"],
                 "title" => e["title"],
                 "url" => e["url"],
@@ -297,6 +358,7 @@ class SyncJob {
         EpisodeStore.setEpisodes(_targets);
         _old = null;
         _remote = null;
+        _remoteEps = null;
 
         _toDownload = [];
         for (var i = 0; i < _targets.size(); i++) {

@@ -20,12 +20,37 @@ class PocketCastsApi {
              false, callback);
     }
 
-    // -> {"episodes": [{"uuid", "title", "url", "podcast", "published"}], ...}
+    // -> {"order": [uuid, ...], "episodes": {uuid => {"title", "url", "podcast"}}, ...}
+    // The empty body selects this compact format. With "version" => 2 the
+    // response is larger (fields the app doesn't use) and more easily fails
+    // with -402; the API has no way to limit the number of episodes.
     // Note: no play state here; see episode().
     function upNext(callback) {
-        post("/up_next/list",
-             {"version" => 2, "model" => "webplayer", "serverModified" => 0, "showPlayStatus" => true},
-             true, callback);
+        post("/up_next/list", {}, true, callback);
+    }
+
+    // Same format plus "total", for the part of Up Next starting at offset,
+    // through the speed server. The whole queue can be too large for the
+    // watch. The server returns 401 if Pocket Casts rejects the token.
+    function upNextPage(offset, limit, callback) {
+        Communications.makeWebRequest(serviceUrl() + "/up_next",
+            {"offset" => offset, "limit" => limit}, {
+            :method => Communications.HTTP_REQUEST_METHOD_GET,
+            :headers => {
+                "X-Api-Key" => serviceKey(),
+                "X-Pocket-Casts-Token" => EpisodeStore.getToken()
+            },
+            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+        }, callback);
+    }
+
+    // The Pocket Casts token is only sent to the speed server over https.
+    function hasUpNextService() {
+        if (!hasAudioService()) {
+            return false;
+        }
+        var url = serviceUrl();
+        return url.length() > 8 && url.substring(0, 8).toLower().equals("https://");
     }
 
     // -> {"uuid", "duration", "fileType", "playingStatus", "playedUpTo", "podcastTitle", ...}
