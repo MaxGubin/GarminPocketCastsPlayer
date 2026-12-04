@@ -213,6 +213,7 @@ class EpisodesMenuDelegate extends WatchUi.Menu2InputDelegate {
 
 // Sub-label for "Speed server failed"; episodes were downloaded at 1.0x.
 function serviceErrorText(code) {
+    if (code == 504) { return "Conversion too slow"; }
     if (code == 401) { return "Wrong API key"; }
     if (code == -1001) { return "URL must be https"; }
     if (code < 0) { return "Unreachable (" + code + ")"; }

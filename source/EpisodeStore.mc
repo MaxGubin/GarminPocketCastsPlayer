@@ -30,6 +30,7 @@ module EpisodeStore {
     const KEY_RESULT = "lastResult";
     const KEY_NOW = "nowRef";
     const KEY_PLAYING = "playing";
+    const KEY_PLAYER_STALE = "playerStale";
 
     // Pocket Casts playing status values
     const STATUS_IN_PROGRESS = 2;
@@ -84,8 +85,49 @@ module EpisodeStore {
         Application.Storage.setValue(KEY_PLAYING, playing);
     }
 
+    // A sync replaced the file of an episode (oldRef -> newRef, or null if
+    // it was deleted). Keeps the episode to continue with pointing at a file
+    // that exists, so the player starts there and not at the first episode.
+    function replaceNowRef(oldRef, newRef) {
+        var now = getNowRef();
+        if (now == null || oldRef == null || !now.equals(oldRef)) {
+            return;
+        }
+        if (newRef != null) {
+            Application.Storage.setValue(KEY_NOW, newRef);
+        } else {
+            Application.Storage.deleteValue(KEY_NOW);
+            Application.Storage.setValue(KEY_PLAYING, false);
+        }
+    }
+
     function getNowRef() {
         return Application.Storage.getValue(KEY_NOW);
+    }
+
+    // Set when a sync ends. After a sync the player restarts its current
+    // episode from 0 without asking the app for it (and so for its saved
+    // position); cleared when the player does ask (ContentIterator.get).
+    function setPlayerStale(stale) {
+        Application.Storage.setValue(KEY_PLAYER_STALE, stale);
+    }
+
+    function isPlayerStale() {
+        return Application.Storage.getValue(KEY_PLAYER_STALE) == true;
+    }
+
+    // Episode whose file has this ContentRef id, or null.
+    function findByRef(refId) {
+        if (refId == null) {
+            return null;
+        }
+        var eps = getEpisodes();
+        for (var i = 0; i < eps.size(); i++) {
+            if (eps[i]["ref"] != null && refId.equals(eps[i]["ref"])) {
+                return eps[i];
+            }
+        }
+        return null;
     }
 
     function isPlaying() {

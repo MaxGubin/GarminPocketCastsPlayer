@@ -109,6 +109,24 @@ class PocketCastsApi {
         };
     }
 
+    // Asks the speed service to convert an episode (and nextUrl, or null)
+    // without downloading it: -> {"ready": true} once converted, or
+    // {"ready": false} if still converting, then ask again. The service
+    // answers within about 20 s, before the phone gives up on the request
+    // (about 37 s); converting a long episode can take over a minute.
+    // 502: the conversion failed. 404: an older service without /prepare.
+    function prepareConverted(url, nextUrl, speedPercent, kbps, callback) {
+        var params = serviceParams(url, speedPercent, kbps);
+        if (nextUrl != null) {
+            params["next"] = nextUrl;
+        }
+        Communications.makeWebRequest(serviceUrl() + "/prepare", params, {
+            :method => Communications.HTTP_REQUEST_METHOD_GET,
+            :headers => {"X-Api-Key" => serviceKey()},
+            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+        }, callback);
+    }
+
     // Episode audio converted by the speed service: sped up by speedPercent
     // (100 = 1.0x), re-encoded as MP3 at kbps. Always MP3. nextUrl (or null)
     // is the episode that will be downloaded after this one; the service

@@ -4,6 +4,7 @@ import Toybox.Lang;
 import Toybox.Media;
 import Toybox.PersistedContent;
 import Toybox.Time;
+import Toybox.Timer;
 
 // The running sync, if any. Global rather than a delegate field: the system
 // can call onStopSync on a different delegate instance than onStartSync.
@@ -32,7 +33,11 @@ class PodcastSyncDelegate extends Media.SyncDelegate {
     function onStartSync() as Void {
         Log.line("sync", "onStartSync");
         if (gSyncJob != null) {
-            gSyncJob.cancel();   // leftover from a sync that never finished
+            // Leftover from a sync that never finished. Also cancel its web
+            // request still in flight: otherwise a download keeps running
+            // next to the new sync, and its file is stored but never used.
+            gSyncJob.cancel();
+            Communications.cancelAllRequests();
         }
         gSyncJob = new SyncJob();
         gSyncJob.start();
@@ -53,6 +58,7 @@ class PodcastSyncDelegate extends Media.SyncDelegate {
             gSyncJob = null;
         }
         Communications.cancelAllRequests();
+        EpisodeStore.setPlayerStale(true);
         Media.notifySyncComplete("Sync cancelled");
         Log.line("sync", "notifySyncComplete(Sync cancelled)");
     }
@@ -65,6 +71,14 @@ class SyncJob {
 
     // Up Next episodes per request to the speed server (about 10 KB).
     const UP_NEXT_PAGE = 25;
+
+    // /prepare polls per episode; each waits up to about 20 s on the server,
+    // so this outlasts the server's conversion limit (840 s).
+    const MAX_PREPARE_POLLS = 60;
+    // Failed /prepare requests in a row (network, 5xx) retried after a pause:
+    // the service can briefly refuse requests while it is busy converting.
+    const MAX_PREPARE_ERRORS = 3;
+    const PREPARE_RETRY_MS = 5000;
 
     hidden var _api;
     hidden var _cancelled = false;
@@ -91,6 +105,10 @@ class SyncJob {
     hidden var _kbps = 64;       // wanted bitrate (settings)
     hidden var _viaService = false;  // current download goes through the speed service
     hidden var _serviceError = null; // last speed server error code this sync
+    hidden var _hasPrepare = true;   // false once the service answered /prepare with 404
+    hidden var _polls = 0;           // /prepare polls for the current episode
+    hidden var _pollErrors = 0;      // failed /prepare requests in a row
+    hidden var _timer = null;        // pause before retrying /prepare
     hidden var _loggedProgress = -10;
 
     function initialize() {
@@ -104,6 +122,10 @@ class SyncJob {
 
     function cancel() {
         _cancelled = true;
+        if (_timer != null) {
+            _timer.stop();
+            _timer = null;
+        }
     }
 
     // ---- login ---------------------------------------------------------
@@ -341,6 +363,7 @@ class SyncJob {
                 for (var j = 0; j < refs.size(); j++) {
                     if (refs[j] != null) {
                         Media.deleteCachedItem(new Media.ContentRef(refs[j], Media.CONTENT_TYPE_AUDIO));
+                        EpisodeStore.replaceNowRef(refs[j], null);
                     }
                 }
             }
@@ -389,14 +412,86 @@ class SyncJob {
     }
 
     hidden function startDownload(ep) {
-        if (_viaService) {
-            log("download " + ep["title"] + " via service at " + _speed + "% " + _kbps + " kbps");
-            _api.downloadConverted(ep["url"], nextUrl(), _speed, _kbps,
-                method(:onDownloadProgress), method(:onDownloaded));
+        if (_viaService && _hasPrepare) {
+            // Have the service convert the episode first, then download it
+            // from its cache: a request that waits for a long conversion
+            // outlasts the phone's timeout.
+            log("prepare " + ep["title"] + " via service at " + _speed + "% " + _kbps + " kbps");
+            _polls = 0;
+            _pollErrors = 0;
+            prepare();
+        } else if (_viaService) {
+            downloadConverted(ep, nextUrl());
         } else {
             log("download " + ep["title"] + " (original)");
             _api.downloadOriginal(ep["url"], encodingFor(ep),
                 method(:onDownloadProgress), method(:onDownloaded));
+        }
+    }
+
+    // next: URL of the episode to convert meanwhile, or null when /prepare
+    // has already started it.
+    hidden function downloadConverted(ep, next) {
+        log("download " + ep["title"] + " via service at " + _speed + "% " + _kbps + " kbps");
+        _api.downloadConverted(ep["url"], next, _speed, _kbps,
+            method(:onDownloadProgress), method(:onDownloaded));
+    }
+
+    function prepare() as Void {
+        _timer = null;
+        if (_cancelled) { return; }
+        _api.prepareConverted(_targets[_toDownload[_dlIdx]]["url"], nextUrl(), _speed, _kbps,
+            method(:onPrepared));
+    }
+
+    function onPrepared(code as Number, data) as Void {
+        if (_cancelled) { return; }
+        var ready = (code == 200 && data instanceof Dictionary) ? data["ready"] : null;
+        log("prepare -> " + code + (ready != null ? " ready=" + ready : ""));
+        if (code == Communications.REQUEST_CANCELLED) {
+            restoreOld(_targets[_toDownload[_dlIdx]]);
+            fail("Sync was interrupted. Try again");
+            return;
+        }
+        var ep = _targets[_toDownload[_dlIdx]];
+        if (ready == true) {
+            downloadConverted(ep, null);
+        } else if (ready == false) {
+            _pollErrors = 0;
+            _polls++;
+            if (_polls < MAX_PREPARE_POLLS) {
+                prepare();   // the server waits before answering, no pause needed
+            } else {
+                serviceFailed(ep, 504);   // still converting after about 20 min
+            }
+        } else if (code == 502) {
+            serviceFailed(ep, code);      // the conversion failed
+        } else if ((code < 0 || code >= 500) && _pollErrors < MAX_PREPARE_ERRORS) {
+            _pollErrors++;
+            _timer = new Timer.Timer();
+            _timer.start(method(:prepare), PREPARE_RETRY_MS, false);
+        } else {
+            // An older service without /prepare, or /prepare keeps failing:
+            // download as before, waiting on the conversion.
+            if (code == 404) {
+                _hasPrepare = false;
+            }
+            downloadConverted(ep, nextUrl());
+        }
+    }
+
+    // Service unreachable or failed: fall back to the original file.
+    hidden function serviceFailed(ep, code) {
+        log("service failed (" + code + "), falling back to original");
+        _serviceError = code;
+        _viaService = false;
+        if (ep["oldRef"] != null) {
+            // An older file exists; keep it rather than downloading the original.
+            restoreOld(ep);
+            _dlIdx++;
+            downloadNext();
+        } else {
+            startDownload(ep);
         }
     }
 
@@ -411,6 +506,8 @@ class SyncJob {
     }
 
     function onDownloadProgress(bytes as Number, total as Number?) as Void {
+        // A cancelled job's download would mix its progress into the new sync's.
+        if (_cancelled) { return; }
         var frac = (total == null || total == 0) ? 0.0 : bytes.toFloat() / total;
         var overall = (_dlIdx + frac) / _toDownload.size();
         progress((10 + 90 * overall).toNumber());
@@ -434,22 +531,12 @@ class SyncJob {
             ep["kbps"] = _viaService ? _kbps : null;
             if (ep["oldRef"] != null) {
                 Media.deleteCachedItem(new Media.ContentRef(ep["oldRef"], Media.CONTENT_TYPE_AUDIO));
+                EpisodeStore.replaceNowRef(ep["oldRef"], ep["ref"]);
                 ep.remove("oldRef");
             }
             EpisodeStore.setEpisodes(_targets);
         } else if (_viaService) {
-            // Service unreachable or failed: fall back to the original file.
-            log("service failed (" + code + "), falling back to original");
-            _serviceError = code;
-            _viaService = false;
-            if (ep["oldRef"] != null) {
-                // An older file exists; keep it rather than downloading the original.
-                restoreOld(ep);
-                _dlIdx++;
-                downloadNext();
-            } else {
-                startDownload(ep);
-            }
+            serviceFailed(ep, code);
             return;
         } else {
             restoreOld(ep);
@@ -534,6 +621,7 @@ class SyncJob {
     }
 
     hidden function complete(message) {
+        EpisodeStore.setPlayerStale(true);
         Media.notifySyncComplete(message);
         log("notifySyncComplete(" + (message == null ? "null" : message) + ")");
     }

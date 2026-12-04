@@ -12,6 +12,16 @@ in the background (same speed and bitrate) while the watch downloads this one,
 so the next request is answered from the cache. Background work needs CPU
 outside requests: deploy with --no-cpu-throttling.
 
+    GET /prepare?url=<original audio URL>&speed=1.5[&kbps=64][&next=<URL>]
+    Header: X-Api-Key: <API_KEY>
+
+Starts the conversion (and that of `next`) without waiting for it to finish:
+answers {"ready": true} once the file is in the cache, or {"ready": false}
+after PREPARE_WAIT_S, and the watch asks again. The watch then requests
+/audio, which is a cache hit. A long episode can take over a minute to
+convert, longer than the phone waits for an answer (about 37 s): it then sends
+the request again, which can fail while the instance is busy converting.
+
     GET /up_next?offset=0&limit=25
     Header: X-Api-Key: <API_KEY>
     Header: X-Pocket-Casts-Token: <Pocket Casts access token>
@@ -62,6 +72,8 @@ LOCAL_CACHE_MAX_AGE_S = 24 * 3600
 MIN_SPEED, MAX_SPEED = 0.5, 3.0
 MIN_KBPS, MAX_KBPS, DEFAULT_KBPS = 32, 128, 64
 FFMPEG_TIMEOUT_S = 840          # keep under the Cloud Run request timeout (900 s)
+PREPARE_WAIT_S = 20             # /prepare answers well before the phone gives up (~37 s)
+FAILURE_MEMORY_S = 300          # /prepare reports a failed conversion this long
 SIGNED_URL_TTL = timedelta(hours=1)
 UP_NEXT_URL = "https://api.pocketcasts.com/up_next/list"
 UP_NEXT_TIMEOUT_S = 20          # the watch gives up after about 45 s
@@ -77,6 +89,9 @@ _bucket = None
 # Conversions in progress in this process: cache name -> threading.Event,
 # set when the conversion has finished (successfully or not).
 _inflight = {}
+# Failed conversions: cache name -> time.monotonic() of the failure, so that
+# /prepare polls report the failure instead of starting the conversion again.
+_failed = {}
 _inflight_lock = threading.Lock()
 
 
@@ -138,15 +153,6 @@ def parse_next():
     return url if parsed.scheme in ("http", "https") and parsed.netloc else None
 
 
-def convert_in_background(url, speed, kbps):
-    def run():
-        try:
-            ensure_converted(url, speed, kbps, cache_name(url, speed, kbps))
-        except Exception as e:  # abort() raises too; nobody is waiting for the answer
-            log.warning("background conversion of %s failed: %s", url, e)
-    threading.Thread(target=run, daemon=True).start()
-
-
 def convert(url, speed, kbps, out_path):
     """Stream the original straight into ffmpeg, so conversion overlaps the
     download. Only the first audio stream is kept (drops cover art); tags such
@@ -202,35 +208,68 @@ def store(name, path):
     shutil.move(path, local_path(name))
 
 
+def start_conversion(url, speed, kbps, name):
+    """Event of the conversion of `name`, started in a background thread
+    unless one is already running. Callers check is_cached() first. The
+    conversion runs outside the request, so it finishes even when the request
+    that started it is gone (a /prepare poll, or the phone giving up)."""
+    with _inflight_lock:
+        done = _inflight.get(name)
+        if done is not None:
+            return done
+        done = threading.Event()
+        _inflight[name] = done
+        _failed.pop(name, None)
+
+    def run():
+        failed = False
+        try:
+            if not is_cached(name):   # may have finished just before the lock
+                with tempfile.TemporaryDirectory() as tmp:  # /tmp on Cloud Run is in memory
+                    out_path = os.path.join(tmp, "out.mp3")
+                    convert(url, speed, kbps, out_path)
+                    store(name, out_path)
+        except Exception as e:  # abort() in convert() raises too
+            failed = True
+            log.warning("conversion of %s failed: %s", url, e)
+        finally:
+            with _inflight_lock:
+                del _inflight[name]
+                if failed:
+                    _failed[name] = time.monotonic()
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    return done
+
+
+def recently_failed(name):
+    with _inflight_lock:
+        t = _failed.get(name)
+        if t is not None and time.monotonic() - t > FAILURE_MEMORY_S:
+            del _failed[name]
+            t = None
+        return t is not None
+
+
 def ensure_converted(url, speed, kbps, name):
-    """Make sure the converted file is in the cache. If another request is
-    already converting it, wait for that instead of converting it twice."""
+    """Make sure the converted file is in the cache, waiting for its
+    conversion (one already running is shared, not started twice)."""
     if is_cached(name):
         log.info("cache hit %s", name)
         return
-    with _inflight_lock:
-        done = _inflight.get(name)
-        owner = done is None
-        if owner:
-            done = threading.Event()
-            _inflight[name] = done
-    if not owner:
-        log.info("waiting for conversion in progress %s", name)
-        done.wait(FFMPEG_TIMEOUT_S + 60)
-        if not is_cached(name):
-            abort(502, "could not convert the episode")
+    start_conversion(url, speed, kbps, name).wait(FFMPEG_TIMEOUT_S + 60)
+    if not is_cached(name):
+        abort(502, "could not convert the episode")
+
+
+def convert_next(url, nxt, speed, kbps):
+    """Convert `next` ahead in the background, if it isn't cached yet."""
+    if not nxt or nxt == url:
         return
-    try:
-        if is_cached(name):   # finished between the first check and the lock
-            return
-        with tempfile.TemporaryDirectory() as tmp:  # /tmp on Cloud Run is in memory
-            out_path = os.path.join(tmp, "out.mp3")
-            convert(url, speed, kbps, out_path)
-            store(name, out_path)
-    finally:
-        with _inflight_lock:
-            del _inflight[name]
-        done.set()
+    name = cache_name(nxt, speed, kbps)
+    if not is_cached(name) and not recently_failed(name):
+        start_conversion(nxt, speed, kbps, name)
 
 
 @app.get("/")
@@ -242,14 +281,35 @@ def health():
 def audio():
     check_key()
     url, speed, kbps = parse_args()
-    nxt = parse_next()
-    if nxt and nxt != url:
-        convert_in_background(nxt, speed, kbps)
+    convert_next(url, parse_next(), speed, kbps)
     name = cache_name(url, speed, kbps)
     ensure_converted(url, speed, kbps, name)
     if CACHE_BUCKET:
         return redirect(signed_url(bucket().blob(name)), code=302)
     return send_file(local_path(name), mimetype="audio/mpeg", download_name="episode.mp3")
+
+
+@app.get("/prepare")
+def prepare():
+    check_key()
+    url, speed, kbps = parse_args()
+    convert_next(url, parse_next(), speed, kbps)
+    name = cache_name(url, speed, kbps)
+    ready = is_cached(name)
+    if not ready:
+        # A failure reported to a poll that wasn't waiting at the time, rather
+        # than converting again on every poll.
+        if recently_failed(name):
+            abort(502, "could not convert the episode")
+        done = start_conversion(url, speed, kbps, name)
+        if done.wait(PREPARE_WAIT_S):
+            ready = is_cached(name)
+            if not ready:
+                abort(502, "could not convert the episode")
+    log.info("prepare %s -> %s", name, "ready" if ready else "converting")
+    response = jsonify(ready=ready)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/up_next")

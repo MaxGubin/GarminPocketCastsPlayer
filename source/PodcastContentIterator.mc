@@ -8,6 +8,7 @@ class PodcastContentIterator extends Media.ContentIterator {
 
     hidden var _episodes;
     hidden var _index = 0;
+    hidden var _uuid;            // episode at _index, to find it again after a sync
     hidden var _tagTitle;        // title tag of the last episode read, for the log
     hidden var _shownTitle;      // title given to the player for it
 
@@ -27,6 +28,33 @@ class PodcastContentIterator extends Media.ContentIterator {
                 }
             }
         }
+        _uuid = _index < _episodes.size() ? _episodes[_index]["uuid"] : null;
+    }
+
+    // A sync can run while the player keeps this iterator: it deletes played
+    // episodes and replaces files downloaded again (new ContentRef ids).
+    // Re-read the episodes and find the current one by uuid, so the player
+    // isn't handed a deleted file (it then showed no title, podcast or
+    // position). Returns false if the current episode is no longer playable
+    // (finished, or deleted by a sync): _index then points at the episode
+    // that followed it, or past the end.
+    hidden function refresh() {
+        _episodes = EpisodeStore.getPlayable();
+        for (var i = 0; i < _episodes.size(); i++) {
+            if (_uuid != null && _uuid.equals(_episodes[i]["uuid"])) {
+                _index = i;
+                return true;
+            }
+        }
+        if (_index > _episodes.size()) {
+            _index = _episodes.size();
+        }
+        return false;
+    }
+
+    hidden function moveTo(i) {
+        _index = i;
+        _uuid = _episodes[i]["uuid"];
     }
 
     function canSkip() {
@@ -65,35 +93,46 @@ class PodcastContentIterator extends Media.ContentIterator {
     }
 
     function get() {
+        // The player asked for the episode, so it gets the saved position.
+        EpisodeStore.setPlayerStale(false);
+        if (!refresh() && _episodes.size() > 0) {
+            // The current episode is gone: continue with the one that followed it.
+            moveTo(_index < _episodes.size() ? _index : _episodes.size() - 1);
+        }
         var content = contentAt(_index);
         if (content != null) {
             Log.line("iter", "get " + _episodes[_index]["ref"] + " tag title=" + _tagTitle
-                + ", showing " + _shownTitle);
+                + ", showing " + _shownTitle + ", start at " + EpisodeStore.getPosition(_episodes[_index]["uuid"]) + " s");
+        } else {
+            Log.line("iter", "get: nothing to play (index " + _index + " of " + _episodes.size() + ")");
         }
         return content;
     }
 
     function next() {
-        if (_index + 1 >= _episodes.size()) {
+        var i = refresh() ? _index + 1 : _index;
+        if (i >= _episodes.size()) {
             return null;
         }
-        _index++;
+        moveTo(i);
         return get();
     }
 
     function previous() {
+        refresh();
         if (_index <= 0) {
             return null;
         }
-        _index--;
+        moveTo(_index - 1);
         return get();
     }
 
     function peekNext() {
-        return contentAt(_index + 1);
+        return contentAt(refresh() ? _index + 1 : _index);
     }
 
     function peekPrevious() {
+        refresh();
         return contentAt(_index - 1);
     }
 
@@ -105,6 +144,7 @@ class PodcastContentIterator extends Media.ContentIterator {
         var ref = new Media.ContentRef(ep["ref"], Media.CONTENT_TYPE_AUDIO);
         var cached = Media.getCachedContentObj(ref);
         if (cached == null) {
+            Log.line("iter", "file missing for " + ep["ref"] + " (" + ep["title"] + ")");
             return null;
         }
         // Read position fresh: it may have changed since the iterator was built.

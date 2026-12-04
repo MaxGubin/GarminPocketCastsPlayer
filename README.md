@@ -40,6 +40,11 @@ With the speed server configured, Up Next is read through it in parts
 -402). The watch then sends its Pocket Casts access token to that server. If
 the server fails, the watch asks Pocket Casts directly.
 
+Episodes are converted by the speed server before they're downloaded: the
+watch polls `/prepare` until the file is ready, then downloads `/audio` from the
+server's cache. A single request waiting for a long conversion would outlast
+the phone's timeout (about 37 s).
+
 ## Setup
 1. Install the Connect IQ SDK Manager (https://developer.garmin.com/connect-iq/sdk/),
    then the latest SDK and the device files for the watches above.

@@ -25,6 +25,10 @@ class PodcastContentDelegate extends Media.ContentDelegate {
     // Save resume position whenever playback leaves an episode or pauses.
     function onSong(contentRefId, songEvent, playbackPosition) {
         Log.line("play", "ref=" + contentRefId + " event=" + songEvent + " pos=" + playbackPosition);
+        if ((songEvent == Media.SONG_EVENT_START || songEvent == Media.SONG_EVENT_RESUME)
+                && restartIfReset(contentRefId, playbackPosition)) {
+            return;
+        }
         if (songEvent == Media.SONG_EVENT_START || songEvent == Media.SONG_EVENT_RESUME) {
             EpisodeStore.setNowPlaying(contentRefId, true);
         } else if (songEvent == Media.SONG_EVENT_PAUSE
@@ -42,6 +46,31 @@ class PodcastContentDelegate extends Media.ContentDelegate {
                 || songEvent == Media.SONG_EVENT_PLAYBACK_NOTIFY) {
             EpisodeStore.recordProgress(contentRefId, playbackPosition, false);
         }
+    }
+
+    // After a sync the player restarts its current episode from 0 on its own,
+    // without asking the app for it and its saved position; there is no call
+    // to seek. Start playback of that episode again through the app, as the
+    // Episodes menu does, which gives the player the saved position. At most
+    // once per sync: get() clears the flag, so this can't loop.
+    hidden function restartIfReset(contentRefId, playbackPosition) {
+        if (!EpisodeStore.isPlayerStale()) {
+            return false;
+        }
+        EpisodeStore.setPlayerStale(false);
+        var ep = EpisodeStore.findByRef(contentRefId);
+        if (ep == null) {
+            return false;
+        }
+        var saved = EpisodeStore.getPosition(ep["uuid"]);
+        var pos = playbackPosition instanceof Number ? playbackPosition : 0;
+        if (saved < 30 || pos + 30 >= saved) {
+            return false;   // nothing lost, or the player is already there
+        }
+        Log.line("play", "player restarted at " + pos + " s after a sync, saved " + saved
+            + " s: starting playback again");
+        Media.startPlayback(contentRefId);
+        return true;
     }
 
     // The player's "Podcasts" button (MenuButton): open the app's menu.

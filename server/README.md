@@ -166,6 +166,22 @@ current file, so the next request is answered from the cache. That halves the
 sync time, roughly: without it the watch waits for ffmpeg (about 30 s for an
 hour-long episode) before every download.
 
+`GET /prepare`
+
+Same parameters as `/audio`. Starts the conversion of `url` (and of `next`)
+and waits up to 20 s for it. Responses: `200` with `{"ready": true}` once the
+converted file is cached, or `{"ready": false}` while it is still being
+converted; `400` bad parameters; `401` wrong key; `502` the episode couldn't be
+downloaded or converted.
+
+The watch asks `/prepare` until it is ready, then downloads `/audio`, which is
+answered from the cache at once. The phone gives up on a request after about
+37 s and sends it again, and converting a long episode can take more than a
+minute; while the only instance is busy converting, Cloud Run may refuse that
+repeated request with a 500. The watch waits 5 s and asks again after an error
+(at most 3 times in a row), and calls `/audio` directly if the service has no
+`/prepare` (older versions).
+
 `GET /up_next`
 
 | Parameter | | |

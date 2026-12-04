@@ -6,7 +6,7 @@ Image:   `store/store_icon.png` (500x500)
 ## Upload form
 - **Beta app:** yes (only visible to the uploading account)
 - **Title:** Podcast Sync
-- **Version:** 0.19 (must match `APP_VERSION` in `source/Version.mc`)
+- **Version:** 0.24 (must match `APP_VERSION` in `source/Version.mc`)
 - **Category:** Music (audio content provider)
 - **Description:**
   Syncs your podcast Up Next queue to the watch over Wi-Fi and plays it in the
@@ -18,6 +18,17 @@ Image:   `store/store_icon.png` (500x500)
   For play speed and bitrate, also enter the speed server URL and API key.
   Then on the watch: Music → Music Providers → Podcast Sync → Sync.
 
+- **What's new (0.24):** After a sync, the player continues an episode from
+  where you left off instead of starting it from the beginning, and keeps
+  showing its name, podcast and position. Long episodes are downloaded at the
+  chosen speed instead of falling back to 1.0x: the speed server converts each
+  episode first and the watch downloads it when it's ready (update the speed
+  server; older servers still work as before). The menu shows "Conversion too
+  slow" if an episode takes too long to convert. Starting a sync while an
+  unfinished one is still downloading stops that download, so the progress bar
+  no longer jumps.
+- **What's new (0.20):** Very long Up Next queues, too large for the watch to
+  download at once, are read through the speed server in parts.
 - **What's new (0.19):** The player always shows the episode name, also when
   the app is reopened while an episode is playing and goes straight to the
   player. Episodes show the podcast name as the artist (after the next sync).
