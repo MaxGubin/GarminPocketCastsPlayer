@@ -59,7 +59,7 @@ class PodcastContentDelegate extends Media.ContentDelegate {
         }
         EpisodeStore.setPlayerStale(false);
         var ep = EpisodeStore.findByRef(contentRefId);
-        if (ep == null) {
+        if (ep == null || ep["done"] == true) {
             return false;
         }
         var saved = EpisodeStore.getPosition(ep["uuid"]);

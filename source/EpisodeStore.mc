@@ -199,6 +199,14 @@ module EpisodeStore {
         for (var i = 0; i < eps.size(); i++) {
             var ep = eps[i];
             if (ep["ref"] != null && refId.equals(ep["ref"])) {
+                if (ep["done"] == true && !finished) {
+                    // Already finished. A later event for it (the player
+                    // resuming its last track from 0 after a sync, or a stop
+                    // after the end) would mark it unplayed in Pocket Casts,
+                    // and the next sync would bring it back.
+                    Log.line("play", "finished, progress ignored: " + ep["title"]);
+                    return;
+                }
                 if (position != null && position >= 0) {
                     ep["pos"] = toEpisodeTime(ep, position);
                 }
@@ -211,6 +219,7 @@ module EpisodeStore {
                 return;
             }
         }
+        Log.line("play", "no episode for ref " + refId + ", progress not saved");
     }
 
     function getPending() {
@@ -229,8 +238,14 @@ module EpisodeStore {
         Application.Storage.setValue(KEY_PENDING, p);
     }
 
-    function removePending(uuid) {
+    // Drops the update `sent` once Pocket Casts has it, unless a newer one
+    // was queued for the episode while it was being sent.
+    function removePending(uuid, sent) {
         var p = getPending();
+        var now = p[uuid];
+        if (now == null || now["position"] != sent["position"] || now["status"] != sent["status"]) {
+            return;
+        }
         p.remove(uuid);
         Application.Storage.setValue(KEY_PENDING, p);
     }

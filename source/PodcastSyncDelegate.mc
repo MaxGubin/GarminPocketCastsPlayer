@@ -87,6 +87,7 @@ class SyncJob {
 
     hidden var _pendingKeys;
     hidden var _pendingIdx = 0;
+    hidden var _pushed;          // the pending update being sent
 
     hidden var _remote;          // Up Next episode uuids from server, in order
     hidden var _remoteEps;       // uuid -> {"title", "url", "podcast"}
@@ -203,6 +204,7 @@ class SyncJob {
             pushNext();
             return;
         }
+        _pushed = p;
         _api.updateEpisode(uuid, p["podcast"], p["position"], p["status"], method(:onPushed));
     }
 
@@ -211,7 +213,7 @@ class SyncJob {
         log("update_episode " + _pendingKeys[_pendingIdx] + " -> " + code);
         if (handleUnauthorized(code, method(:pushNext))) { return; }
         if (code == 200) {
-            EpisodeStore.removePending(_pendingKeys[_pendingIdx]);
+            EpisodeStore.removePending(_pendingKeys[_pendingIdx], _pushed);
         }
         // On other errors keep the update queued for the next sync.
         _pendingIdx++;
@@ -326,6 +328,15 @@ class SyncJob {
             + (data instanceof Dictionary ? " status=" + data["playingStatus"] + " pos=" + data["playedUpTo"] : ""));
 
         var detail = (code == 200 && data instanceof Dictionary) ? data : null;
+        // An update that couldn't be sent (or was queued while sending) is
+        // newer than what Pocket Casts has: a watch "played" wins, and so
+        // does the watch position.
+        var pending = EpisodeStore.getPending()[uuid];
+        if (pending != null && pending["status"] == EpisodeStore.STATUS_PLAYED) {
+            log("played on the watch, not sent yet: " + e["title"]);
+            fetchDetailNext();
+            return;
+        }
         if (detail != null && detail["playingStatus"] == EpisodeStore.STATUS_PLAYED) {
             fetchDetailNext();
             return;
@@ -344,9 +355,13 @@ class SyncJob {
             };
         }
         ep["done"] = false;
+        if (pending != null) {
+            ep["pos"] = pending["position"];
+        } else if (detail != null && detail["playedUpTo"] != null) {
+            // Queued progress was sent first, so Pocket Casts is current.
+            ep["pos"] = detail["playedUpTo"].toNumber();
+        }
         if (detail != null) {
-            // Pending local progress was pushed first, so the server is current.
-            if (detail["playedUpTo"] != null) { ep["pos"] = detail["playedUpTo"].toNumber(); }
             ep["type"] = detail["fileType"];
             ep["podcastTitle"] = detail["podcastTitle"];
         }
