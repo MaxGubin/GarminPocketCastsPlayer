@@ -197,6 +197,17 @@ Responses: `200` with `{"total", "order": [uuid], "episodes": {uuid: {"title",
 token; `403` wrong API key; `502` Pocket Casts failed or sent something
 unexpected.
 
+`POST /up_next/remove`
+
+Body: JSON `{"uuids": [episode uuid, ...]}`, 1 to 50 episodes. Headers as for
+`/up_next`.
+
+Removes episodes the watch finished from Up Next: marking an episode played
+doesn't remove it. Pocket Casts answers a removal with the whole queue, too
+large for the watch; this answers `200` with `{"removed": n}`. Other
+responses: `400` bad body; `401` Pocket Casts rejected the token; `403` wrong
+API key; `502` Pocket Casts failed.
+
 ## Cost
 
 With `--min-instances 0` nothing runs between syncs. A few dozen conversions a

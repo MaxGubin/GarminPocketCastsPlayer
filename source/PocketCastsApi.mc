@@ -44,6 +44,26 @@ class PocketCastsApi {
         }, callback);
     }
 
+    // Removes an episode from Up Next: marking it played doesn't. Through the
+    // speed server when viaService (-> {"removed": 1}); directly, Pocket
+    // Casts answers with the whole queue, which can be too large for the
+    // watch (-402) although the episode was removed.
+    function removeFromUpNext(uuid, viaService, callback) {
+        if (!viaService) {
+            post("/up_next/remove", {"version" => 2, "uuids" => [uuid]}, true, callback);
+            return;
+        }
+        Communications.makeWebRequest(serviceUrl() + "/up_next/remove", {"uuids" => [uuid]}, {
+            :method => Communications.HTTP_REQUEST_METHOD_POST,
+            :headers => {
+                "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON,
+                "X-Api-Key" => serviceKey(),
+                "X-Pocket-Casts-Token" => EpisodeStore.getToken()
+            },
+            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+        }, callback);
+    }
+
     // The Pocket Casts token is only sent to the speed server over https.
     function hasUpNextService() {
         if (!hasAudioService()) {

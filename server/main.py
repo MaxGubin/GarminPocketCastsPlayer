@@ -30,6 +30,13 @@ Returns part of the Pocket Casts Up Next queue, which as a whole can be too
 large for the watch (error -402). The token is only passed on to Pocket Casts;
 it is never logged or stored.
 
+    POST /up_next/remove   body {"uuids": [episode uuid, ...]}
+    Header: X-Api-Key, X-Pocket-Casts-Token
+
+Removes episodes finished on the watch from Up Next: marking an episode played
+doesn't remove it. Pocket Casts answers with the whole queue, too large for
+the watch; this returns {"removed": n}.
+
 With CACHE_BUCKET set (recommended on Cloud Run), the result is stored in
 Cloud Storage and the response is a 302 redirect to a short-lived signed URL.
 That avoids Cloud Run's 32 MiB response limit, gives the watch a
@@ -76,6 +83,8 @@ PREPARE_WAIT_S = 20             # /prepare answers well before the phone gives u
 FAILURE_MEMORY_S = 300          # /prepare reports a failed conversion this long
 SIGNED_URL_TTL = timedelta(hours=1)
 UP_NEXT_URL = "https://api.pocketcasts.com/up_next/list"
+UP_NEXT_REMOVE_URL = "https://api.pocketcasts.com/up_next/remove"
+MAX_REMOVE = 50
 UP_NEXT_TIMEOUT_S = 20          # the watch gives up after about 45 s
 MAX_UP_NEXT, DEFAULT_UP_NEXT = 50, 25
 USER_AGENT = "PodcastSpeed/1.0"  # some podcast hosts reject ffmpeg's default UA
@@ -361,6 +370,36 @@ def up_next():
         episodes={u: {k: episodes[u].get(k) for k in ("title", "url", "podcast")}
                   for u in page if u in episodes},
     )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/up_next/remove")
+def up_next_remove():
+    check_key(403)
+    token = request.headers.get("X-Pocket-Casts-Token", "")
+    if not token:
+        abort(400, "X-Pocket-Casts-Token is missing")
+    body = request.get_json(silent=True)
+    uuids = body.get("uuids") if isinstance(body, dict) else None
+    if not isinstance(uuids, list) or not 1 <= len(uuids) <= MAX_REMOVE \
+            or not all(isinstance(u, str) and 0 < len(u) <= 64 for u in uuids):
+        abort(400, f"uuids must be a list of 1 to {MAX_REMOVE} episode uuids")
+    try:
+        # No redirects: the token must not go to any other host.
+        r = requests.post(UP_NEXT_REMOVE_URL, json={"version": 2, "uuids": uuids},
+                          headers={"Authorization": "Bearer " + token},
+                          timeout=UP_NEXT_TIMEOUT_S, allow_redirects=False)
+    except (requests.RequestException, UnicodeError, ValueError) as e:
+        log.warning("up_next/remove: request failed: %s", type(e).__name__)
+        abort(502, "could not reach Pocket Casts")
+    if r.status_code == 401:
+        abort(401)
+    if r.status_code != 200:
+        log.warning("up_next/remove: Pocket Casts returned %d", r.status_code)
+        abort(502, "Pocket Casts returned an error")
+    log.info("up_next/remove: %d episode(s)", len(uuids))
+    response = jsonify(removed=len(uuids))
     response.headers["Cache-Control"] = "no-store"
     return response
 

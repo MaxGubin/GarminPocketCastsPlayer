@@ -30,6 +30,7 @@ class PodcastContentDelegate extends Media.ContentDelegate {
             return;
         }
         if (songEvent == Media.SONG_EVENT_START || songEvent == Media.SONG_EVENT_RESUME) {
+            _iterator.started();
             EpisodeStore.setNowPlaying(contentRefId, true);
         } else if (songEvent == Media.SONG_EVENT_PAUSE
                 || songEvent == Media.SONG_EVENT_STOP

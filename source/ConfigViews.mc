@@ -168,7 +168,9 @@ class PlayerMenuDelegate extends WatchUi.Menu2InputDelegate {
         } else if (id == :episodes) {
             WatchUi.pushView(new EpisodesMenu(), new EpisodesMenuDelegate(), WatchUi.SLIDE_LEFT);
         } else {
-            Media.startPlayback(null);
+            // Named explicitly, as when picked in Episodes: that start always
+            // gives the player the saved position.
+            Media.startPlayback(EpisodeStore.getResumeRef());
         }
     }
 
@@ -254,7 +256,7 @@ class OpenPlayerView extends WatchUi.View {
     }
 
     function onShow() {
-        Media.startPlayback(null);
+        Media.startPlayback(EpisodeStore.getResumeRef());
     }
 
     function onUpdate(dc) {

@@ -11,6 +11,12 @@ class PodcastContentIterator extends Media.ContentIterator {
     hidden var _uuid;            // episode at _index, to find it again after a sync
     hidden var _tagTitle;        // title tag of the last episode read, for the log
     hidden var _shownTitle;      // title given to the player for it
+    // True after the iterator moved on by itself because the current episode
+    // was finished (or deleted), until playback starts. The player asks
+    // twice when an episode completes (get() or next(), then next()); without
+    // this the second call skipped an episode, and the player went on with
+    // the one after the next while saving its position under another ref.
+    hidden var _movedOn = false;
 
     // startRef: episode to start with, or null for the one played last.
     function initialize(startRef) {
@@ -98,6 +104,7 @@ class PodcastContentIterator extends Media.ContentIterator {
         if (!refresh() && _episodes.size() > 0) {
             // The current episode is gone: continue with the one that followed it.
             moveTo(_index < _episodes.size() ? _index : _episodes.size() - 1);
+            _movedOn = true;
         }
         var content = contentAt(_index);
         if (content != null) {
@@ -110,7 +117,10 @@ class PodcastContentIterator extends Media.ContentIterator {
     }
 
     function next() {
-        var i = refresh() ? _index + 1 : _index;
+        var found = refresh();
+        var i = found && !_movedOn ? _index + 1 : _index;
+        Log.line("iter", "next" + (found ? "" : " (current gone)") + (_movedOn ? " (already moved on)" : ""));
+        _movedOn = !found;
         if (i >= _episodes.size()) {
             return null;
         }
@@ -118,7 +128,14 @@ class PodcastContentIterator extends Media.ContentIterator {
         return get();
     }
 
+    // Playback of an episode started: a next() from now on is the listener's.
+    function started() {
+        _movedOn = false;
+    }
+
     function previous() {
+        _movedOn = false;
+        Log.line("iter", "previous");
         refresh();
         if (_index <= 0) {
             return null;
@@ -128,7 +145,7 @@ class PodcastContentIterator extends Media.ContentIterator {
     }
 
     function peekNext() {
-        return contentAt(refresh() ? _index + 1 : _index);
+        return contentAt(refresh() && !_movedOn ? _index + 1 : _index);
     }
 
     function peekPrevious() {

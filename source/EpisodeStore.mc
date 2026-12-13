@@ -101,6 +101,22 @@ module EpisodeStore {
         }
     }
 
+    // File of the episode to continue with, if it is still playable, else
+    // null (the player then starts at the first episode).
+    function getResumeRef() {
+        var now = getNowRef();
+        if (now == null) {
+            return null;
+        }
+        var eps = getPlayable();
+        for (var i = 0; i < eps.size(); i++) {
+            if (now.equals(eps[i]["ref"])) {
+                return now;
+            }
+        }
+        return null;
+    }
+
     function getNowRef() {
         return Application.Storage.getValue(KEY_NOW);
     }

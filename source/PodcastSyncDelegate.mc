@@ -32,6 +32,13 @@ class PodcastSyncDelegate extends Media.SyncDelegate {
 
     function onStartSync() as Void {
         Log.line("sync", "onStartSync");
+        // Stop the player for every sync (manual, sync screen, charger). Left
+        // playing, it came back from the sync in an odd state until an
+        // episode was picked again. The SDK only stops playback the app
+        // started, so this may do nothing in sync mode. Not playing also
+        // makes the app open its menu after the sync, not the player.
+        Media.stopPlayback();
+        EpisodeStore.setNowPlaying(null, false);
         if (gSyncJob != null) {
             // Leftover from a sync that never finished. Also cancel its web
             // request still in flight: otherwise a download keeps running
@@ -88,6 +95,7 @@ class SyncJob {
     hidden var _pendingKeys;
     hidden var _pendingIdx = 0;
     hidden var _pushed;          // the pending update being sent
+    hidden var _removeDirect = false; // removing from Up Next without the speed server
 
     hidden var _remote;          // Up Next episode uuids from server, in order
     hidden var _remoteEps;       // uuid -> {"title", "url", "podcast"}
@@ -213,9 +221,43 @@ class SyncJob {
         log("update_episode " + _pendingKeys[_pendingIdx] + " -> " + code);
         if (handleUnauthorized(code, method(:pushNext))) { return; }
         if (code == 200) {
+            if (_pushed["status"] == EpisodeStore.STATUS_PLAYED) {
+                // Played doesn't take it out of Up Next; the update stays
+                // queued until that is done too.
+                _removeDirect = !_upNextViaService;
+                removeFromUpNext();
+                return;
+            }
             EpisodeStore.removePending(_pendingKeys[_pendingIdx], _pushed);
         }
         // On other errors keep the update queued for the next sync.
+        _pendingIdx++;
+        pushNext();
+    }
+
+    function removeFromUpNext() as Void {
+        if (_cancelled) { return; }
+        _api.removeFromUpNext(_pendingKeys[_pendingIdx], !_removeDirect, method(:onRemoved));
+    }
+
+    function onRemoved(code as Number, data) as Void {
+        if (_cancelled) { return; }
+        log("up_next remove " + _pendingKeys[_pendingIdx] + (_removeDirect ? " direct" : " via service")
+            + " -> " + code);
+        if (handleUnauthorized(code, method(:removeFromUpNext))) { return; }
+        // Directly, Pocket Casts answers with the whole queue: too large for
+        // the watch, but the episode was removed.
+        var removed = code == 200 || (_removeDirect
+            && (code == Communications.NETWORK_RESPONSE_TOO_LARGE
+                || code == Communications.NETWORK_RESPONSE_OUT_OF_MEMORY));
+        if (!removed && !_removeDirect) {
+            _removeDirect = true;   // e.g. an older server without /up_next/remove
+            removeFromUpNext();
+            return;
+        }
+        if (removed) {
+            EpisodeStore.removePending(_pendingKeys[_pendingIdx], _pushed);
+        }
         _pendingIdx++;
         pushNext();
     }
